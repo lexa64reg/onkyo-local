@@ -7,6 +7,9 @@
 Карточка с тёмными блоками и ползунками входит в интеграцию.
 Home Assistant **2026.12.0 или новее**; проверено на Core 2026.12.0.
 
+<img width="348" height="846" alt="onkio" src="https://github.com/user-attachments/assets/765ca68e-3f0a-47ac-8c01-99e4c0e4fd82" />
+
+
 ## Установка через HACS
 
 1. В HACS откройте меню **⋮ → Пользовательские репозитории**.
