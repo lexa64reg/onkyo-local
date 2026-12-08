@@ -1,11 +1,9 @@
 # Onkyo Local Control
 
-Пульт **Onkyo TX-NR575E для Home Assistant**: питание, громкость, входы,
-режимы прослушивания, TONE, SPEAKER LEVEL и MUSIC OPTIMIZER.
-Локальное подключение eISCP, без облака, MQTT и приложения на ПК.
+Пульт **Onkyo TX-NR5xxx для Home Assistant**:
 
 Карточка с тёмными блоками и ползунками входит в интеграцию.
-Home Assistant **2026.12.0 или новее**; проверено на Core 2026.12.0.
+Home Assistant **2026.12.0 или новее**;
 
 
 <img width="518" height="486" alt="onkio" src="https://github.com/user-attachments/assets/61445013-f96a-410e-9558-847b37b52647" />
