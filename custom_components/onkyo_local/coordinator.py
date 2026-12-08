@@ -135,6 +135,14 @@ class OnkyoCoordinator(DataUpdateCoordinator[dict]):
                 return
             self.connected = True
         self.async_set_updated_data({**self.state.snapshot(), "connected": self.connected})
+        if value.startswith("LMD") and self.state.power is True:
+            # MOVIE/MUSIC/GAME can report a shared code (80 or 82). Ask for
+            # the full mode name after the mode event, including same-code
+            # decoder changes. These are read-only queries.
+            try:
+                self.session.send("IFAQSTN")
+            except (OSError, ValueError):
+                pass
         if self.state.information_received and self.state.power is not None:
             self._first.set()
         # Tone/optimizer are input-dependent. Read them again, never restore

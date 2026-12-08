@@ -25,6 +25,7 @@ class ReceiverState:
     muted: bool | None = None
     source: str | None = None
     mode: str | None = None
+    mode_detail: str | None = None
     optimizer: bool | None = None
     levels: dict[str, int | None] = field(default_factory=lambda: dict.fromkeys(LEVELS))
 
@@ -35,6 +36,7 @@ class ReceiverState:
     def clear_audio(self) -> None:
         self.levels = dict.fromkeys(LEVELS)
         self.optimizer = None
+        self.mode_detail = None
 
     def apply(self, message: str) -> bool:
         prefix, value = message[:3], message[3:]
@@ -71,7 +73,17 @@ class ReceiverState:
                 self.clear_audio()
             self.source = source
         elif prefix == "LMD" and re.fullmatch(r"[0-9A-Fa-f]{2}", value):
-            self.mode = value.upper()
+            mode = value.upper()
+            if mode != self.mode:
+                self.mode_detail = None
+            self.mode = mode
+        elif prefix == "IFA":
+            # eISCP audio information: input, format, rate, channels,
+            # listening mode, output channels, ... . Prefer the receiver's
+            # text to a guessed decoder name for the shared 80/82/40 codes.
+            fields = value.split(",")
+            name = fields[4].strip() if len(fields) > 4 else ""
+            self.mode_detail = name if name and name.upper() not in ("N/A", "UNKNOWN", "---") else None
         elif prefix in ("TFR", "CTL", "SWL"):
             if value == "N/A":
                 for key in {"TFR": ("bass", "treble"), "CTL": ("center",), "SWL": ("subwoofer",)}[prefix]:
@@ -93,7 +105,7 @@ class ReceiverState:
 
     @property
     def mode_name(self) -> str | None:
-        return MODE_NAMES.get(self.mode, f"Mode {self.mode}" if self.mode else None)
+        return self.mode_detail or MODE_NAMES.get(self.mode, f"Mode {self.mode}" if self.mode else None)
 
     def level_available(self, key: str) -> bool:
         return (self.power is True and LEVELS[key][1] in self.capabilities
@@ -118,7 +130,8 @@ class ReceiverState:
 
     def snapshot(self) -> dict:
         return {"power": self.power, "volume": self.volume, "muted": self.muted,
-                "source": self.source, "mode": self.mode, "optimizer": self.optimizer,
+                "source": self.source, "mode": self.mode, "mode_detail": self.mode_detail,
+                "optimizer": self.optimizer,
                 "levels": dict(self.levels), "inputs": dict(self.inputs), "modes": dict(self.modes),
                 "capabilities": {key: dict(value) for key, value in self.capabilities.items()},
                 "model": self.model, "firmware": self.firmware, "volume_max": self.volume_max}
