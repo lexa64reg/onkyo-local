@@ -1,0 +1,124 @@
+"""Device state independent of Home Assistant and the desktop application."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import re
+import xml.etree.ElementTree as ET
+
+from .const import LEVELS, MODE_NAMES
+from .protocol import audio_controls, audio_levels, receiver_info
+
+
+@dataclass
+class ReceiverState:
+    model: str = "Onkyo TX-NR575E"
+    identifier: str = ""
+    firmware: str = ""
+    inputs: dict[str, str] = field(default_factory=dict)
+    modes: dict[str, str] = field(default_factory=dict)
+    capabilities: dict[str, dict[str, str]] = field(default_factory=dict)
+    volume_max: int = 100
+    information_received: bool = False
+    power: bool | None = None
+    volume: int | None = None
+    muted: bool | None = None
+    source: str | None = None
+    mode: str | None = None
+    optimizer: bool | None = None
+    levels: dict[str, int | None] = field(default_factory=lambda: dict.fromkeys(LEVELS))
+
+    def clear_live(self) -> None:
+        self.power = self.volume = self.muted = self.source = self.mode = self.optimizer = None
+        self.clear_audio()
+
+    def clear_audio(self) -> None:
+        self.levels = dict.fromkeys(LEVELS)
+        self.optimizer = None
+
+    def apply(self, message: str) -> bool:
+        prefix, value = message[:3], message[3:]
+        if prefix == "NRI":
+            self.model, inputs, modes = receiver_info(value)
+            self.inputs, self.modes = dict(inputs), dict(modes)
+            self.capabilities = audio_controls(value)
+            root = ET.fromstring(value)
+            device = root if root.tag == "device" else root.find("device")
+            if device is None:
+                raise ValueError("Missing receiver identity")
+            self.identifier = (device.findtext("macaddress") or device.findtext("deviceserial") or "").strip().lower()
+            self.firmware = device.findtext("firmwareversion") or ""
+            # Use the TX-NR575E native 0..100 absolute scale, as in the
+            # desktop remote. NRI's volmax is not the configured user limit.
+            # The receiver enforces its own Maximum Volume setting.
+            self.information_received = True
+        elif prefix == "PWR" and value in ("00", "01"):
+            self.power = value == "01"
+            if not self.power:
+                self.clear_audio()
+        elif prefix == "MVL":
+            if value == "N/A":
+                self.volume = None
+            elif re.fullmatch(r"[0-9A-Fa-f]{2}", value):
+                self.volume = int(value, 16)
+            else:
+                return False
+        elif prefix == "AMT" and value in ("00", "01", "N/A"):
+            self.muted = None if value == "N/A" else value == "01"
+        elif prefix == "SLI" and re.fullmatch(r"[0-9A-Fa-f]{2}", value):
+            source = value.upper()
+            if self.source is not None and source != self.source:
+                self.clear_audio()
+            self.source = source
+        elif prefix == "LMD" and re.fullmatch(r"[0-9A-Fa-f]{2}", value):
+            self.mode = value.upper()
+        elif prefix in ("TFR", "CTL", "SWL"):
+            if value == "N/A":
+                for key in {"TFR": ("bass", "treble"), "CTL": ("center",), "SWL": ("subwoofer",)}[prefix]:
+                    self.levels[key] = None
+            else:
+                levels = audio_levels(message)
+                if not levels:
+                    return False
+                self.levels.update(levels)
+        elif prefix == "MOT" and value in ("00", "01", "N/A"):
+            self.optimizer = None if value == "N/A" else value == "01"
+        else:
+            return False
+        return True
+
+    @property
+    def tone_allowed(self) -> bool:
+        return self.power is True and self.mode not in ("01", "11")
+
+    @property
+    def mode_name(self) -> str | None:
+        return MODE_NAMES.get(self.mode, f"Mode {self.mode}" if self.mode else None)
+
+    def level_available(self, key: str) -> bool:
+        return (self.power is True and LEVELS[key][1] in self.capabilities
+                and self.levels[key] is not None
+                and (key not in ("bass", "treble") or self.tone_allowed))
+
+    def level_limits(self, key: str) -> tuple[int, int, int]:
+        attrs = self.capabilities.get(LEVELS[key][1], {})
+        try:
+            minimum = int(attrs.get("min", LEVELS[key][2]))
+            maximum = int(attrs.get("max", LEVELS[key][3]))
+            step = int(attrs.get("step", "1"))
+            if minimum < maximum and step > 0:
+                return minimum, maximum, step
+        except ValueError:
+            pass
+        return LEVELS[key][2], LEVELS[key][3], 1
+
+    def source_options(self) -> dict[str, str]:
+        counts = {name: list(self.inputs.values()).count(name) for name in self.inputs.values()}
+        return {code: f"{name} ({code})" if counts[name] > 1 else name for code, name in self.inputs.items()}
+
+    def snapshot(self) -> dict:
+        return {"power": self.power, "volume": self.volume, "muted": self.muted,
+                "source": self.source, "mode": self.mode, "optimizer": self.optimizer,
+                "levels": dict(self.levels), "inputs": dict(self.inputs), "modes": dict(self.modes),
+                "capabilities": {key: dict(value) for key, value in self.capabilities.items()},
+                "model": self.model, "firmware": self.firmware, "volume_max": self.volume_max}

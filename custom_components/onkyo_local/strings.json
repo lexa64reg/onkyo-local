@@ -1,0 +1,26 @@
+{
+  "title": "Onkyo Local Control",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect your Onkyo receiver",
+        "description": "The receiver must be reachable over the local network. Setup reads its identity without changing audio settings.",
+        "data": {"host": "IP address or hostname", "port": "Port", "name": "Device name"}
+      },
+      "reconfigure": {
+        "title": "Change receiver address",
+        "data": {"host": "IP address or hostname", "port": "Port"}
+      }
+    },
+    "error": {
+      "cannot_connect": "The receiver did not answer. Check the address, network connection and Network Standby setting.",
+      "core_in_use": "Disable the built-in Onkyo integration for this address first. Use one integration per receiver.",
+      "unknown": "Unexpected error. See the Home Assistant log."
+    },
+    "abort": {
+      "already_configured": "This receiver is already configured.",
+      "unique_id_mismatch": "A different receiver answered at this address.",
+      "reconfigure_successful": "Receiver address updated."
+    }
+  }
+}
