@@ -7,16 +7,9 @@
 Карточка с тёмными блоками и ползунками входит в интеграцию.
 Home Assistant **2026.12.0 или новее**; проверено на Core 2026.12.0.
 
-В версии 1.2.0 карточка стала компактнее: TONE и SPEAKER LEVEL находятся рядом,
-размеры кнопок фиксированы. Ползунки сохраняют выбранное положение до ответа
-ресивера, а названия режимов берутся из его аудиоинформации.
 
-<details>
-<summary>Скриншот предыдущей компоновки (1.1.0)</summary>
+<img width="518" height="486" alt="onkio" src="https://github.com/user-attachments/assets/61445013-f96a-410e-9558-847b37b52647" />
 
-<img width="348" height="846" alt="onkio" src="https://github.com/user-attachments/assets/765ca68e-3f0a-47ac-8c01-99e4c0e4fd82" />
-
-</details>
 
 ## Установка через HACS
 
