@@ -9,6 +9,10 @@ Home Assistant **2026.12.0 или новее**;
 <img width="518" height="486" alt="onkio" src="https://github.com/user-attachments/assets/61445013-f96a-410e-9558-847b37b52647" />
 
 
+В версии 1.2.1 при обновлении состояния сохраняются элементы карточки: кнопки,
+ползунки, фокус и положение прокрутки. Полная перезапись `shadowRoot.innerHTML`
+заменена обновлением только изменившихся атрибутов, текста и значений полей.
+
 ## Установка через HACS
 
 1. В HACS откройте меню **⋮ → Пользовательские репозитории**.
@@ -50,7 +54,7 @@ title: ONKYO TX-NR575E
 lovelace:
   resource_mode: yaml
   resources:
-    - url: /onkyo_local/onkyo-local-card.js?v=1.2.0
+    - url: /onkyo_local/onkyo-local-card.js?v=1.2.1
       type: module
 ```
 

@@ -3,6 +3,35 @@ const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":
 const usable = entity => entity && !["unknown", "unavailable"].includes(entity.state);
 const levelText = (value, unit) => `${value > 0 && unit ? "+" : ""}${value}${unit ? " " + unit : ""}`;
 
+// The generated fragment contains only this card's native HTML and SVG controls.
+function updateChildren(parent, nextParent) {
+  let index = 0;
+  for (const next of nextParent.childNodes) {
+    const current = parent.childNodes[index++];
+    if (!current) {
+      parent.appendChild(next.cloneNode(true));
+    } else if (current.nodeName !== next.nodeName || current.namespaceURI !== next.namespaceURI) {
+      current.replaceWith(next.cloneNode(true));
+    } else if (current.nodeType === Node.ELEMENT_NODE) {
+      for (const name of current.getAttributeNames()) {
+        if (!next.hasAttribute(name)) current.removeAttribute(name);
+      }
+      for (const attr of next.attributes) {
+        if (current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
+      }
+      updateChildren(current, next);
+      // A user-edited form control can have a live value different from its HTML attribute.
+      if (current.localName === "input" && current.value !== next.value) current.value = next.value;
+      if (current.localName === "select" && current.selectedIndex !== next.selectedIndex) {
+        current.selectedIndex = next.selectedIndex;
+      }
+    } else if (current.nodeValue !== next.nodeValue) {
+      current.nodeValue = next.nodeValue;
+    }
+  }
+  while (parent.childNodes.length > index) parent.lastChild.remove();
+}
+
 class OnkyoLocalCard extends HTMLElement {
   constructor() {
     super();
@@ -10,6 +39,14 @@ class OnkyoLocalCard extends HTMLElement {
     this._editing = false;
     this._pending = new Map();
     this._error = "";
+    this._template = document.createElement("template");
+    this._body = document.createElement("ha-card");
+    this.shadowRoot.appendChild(this._body);
+  }
+
+  _updateBody(markup) {
+    this._template.innerHTML = markup;
+    updateChildren(this._body, this._template.content);
   }
 
   setConfig(config) {
@@ -73,7 +110,7 @@ class OnkyoLocalCard extends HTMLElement {
       }
     }
     this._reconcilePending();
-    this._render(true);
+    this._render();
   }
 
   _commitSlider(slider) {
@@ -119,7 +156,8 @@ class OnkyoLocalCard extends HTMLElement {
     if (!this._hass || !this._config || this._editing) return;
     const player = this._hass.states[this._config.entity];
     if (!player) {
-      this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">Не найдена сущность ${escapeHtml(this._config.entity)}</div></ha-card>`;
+      this._signature = null;
+      this._updateBody(`<div style="padding:16px">Не найдена сущность ${escapeHtml(this._config.entity)}</div>`);
       return;
     }
     const receiver = player.attributes.onkyo_receiver, controls = Object.create(null);
@@ -140,7 +178,9 @@ class OnkyoLocalCard extends HTMLElement {
     const options = (input?.attributes.options || []).map(option => `<option ${input.state === option ? "selected" : ""} value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("");
     const mode = usable(controls.listening_mode) ? controls.listening_mode.state : "—";
     const muteIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/>${muted ? '<path d="m17 9 5 6m0-6-5 6"/>' : '<path d="M17 8c3 2 3 6 0 8m2-11c5 4 5 10 0 14"/>'}</svg>`;
-    this.shadowRoot.innerHTML = `<style>
+    if (!this._style) {
+      this._style = document.createElement("style");
+      this._style.textContent = `
       :host{display:block;container-type:inline-size}*{box-sizing:border-box}ha-card{display:block;background:#121212;color:#ddd;padding:12px;border:1px solid #393939;border-radius:14px;box-shadow:none;font-family:var(--primary-font-family,Arial,sans-serif)}
       .header{display:grid;grid-template-columns:minmax(0,1fr) 34px 34px;gap:6px;align-items:center;margin-bottom:8px}.identity{min-width:0}h1{font-size:16px;line-height:20px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}
       .status{font-size:10px;line-height:14px;color:#999;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.status::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;background:#666;margin-right:5px}.status.on::before{background:#9abd9e}
@@ -153,8 +193,10 @@ class OnkyoLocalCard extends HTMLElement {
       .mode-header{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center;min-height:20px}.mode-name{font-size:13px;font-weight:400;line-height:20px;height:20px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.modes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:8px}.modes button{width:100%;height:28px;padding:0 2px;font-size:10px}
       .audio-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.audio-grid h2{margin-bottom:8px}.audio-grid .panel{margin-top:8px}.audio-grid .range{grid-template-columns:19px minmax(0,1fr) 19px;gap:3px}
       .optimizer{display:grid;grid-template-columns:minmax(0,1fr) 88px;gap:8px;align-items:center;min-height:28px}.optimizer button{width:88px;height:28px;padding:0 4px;font-size:11px}.optimizer button[aria-pressed=true]{border-color:#777;background:#454545}.hint{font-size:9px;line-height:13px;color:#929292;margin:6px 0 0}.error{font-size:11px;line-height:15px;color:#ffb4a9;margin-top:8px}
-      @container(max-width:300px){ha-card{padding:10px}h1{font-size:14px}.audio-grid{grid-template-columns:minmax(0,1fr)}.mode-header{gap:6px}.mode-name{font-size:11px}.modes button{font-size:9px}}
-    </style><ha-card>
+      @container(max-width:300px){ha-card{padding:10px}h1{font-size:14px}.audio-grid{grid-template-columns:minmax(0,1fr)}.mode-header{gap:6px}.mode-name{font-size:11px}.modes button{font-size:9px}}`;
+      this.shadowRoot.prepend(this._style);
+    }
+    this._updateBody(`
       <div class="header"><div class="identity"><h1 title="${escapeHtml(this._config.title || player.attributes.friendly_name || "ONKYO")}">${escapeHtml(this._config.title || player.attributes.friendly_name || "ONKYO")}</h1><div class="status ${on ? "on" : ""}">${connected ? (on ? "Включён" : "Режим ожидания") : "Нет подключения"}</div></div>
         <button class="icon-button" data-power aria-pressed="${on}" aria-label="${on ? "Выключить ресивер" : "Включить ресивер"}" title="${on ? "Выключить ресивер" : "Включить ресивер"}" ${connected ? "" : "disabled"}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6 6a9 9 0 1 0 12 0"/></svg></button>
         <button class="icon-button" data-mute aria-pressed="${muted}" aria-label="${muted ? "Вернуть звук" : "Без звука"}" title="${muted ? "Вернуть звук" : "Без звука"}" ${on ? "" : "disabled"}>${muteIcon}</button></div>
@@ -163,7 +205,7 @@ class OnkyoLocalCard extends HTMLElement {
       <div class="audio-grid">${tone ? `<div class="panel"><h2>TONE</h2>${tone}</div>` : ""}${levels ? `<div class="panel"><h2>SPEAKER LEVEL</h2>${levels}</div>` : ""}</div>
       ${optimizer ? `<div class="panel"><div class="optimizer"><h2>MUSIC OPTIMIZER</h2><button data-optimizer="${escapeHtml(optimizer.entity_id)}" aria-pressed="${optimizer.state === "on"}" ${usable(optimizer) ? "" : "disabled"}><span>${usable(optimizer) ? (optimizer.state === "on" ? "Включён" : "Выключен") : "Недоступен"}</span></button></div><p class="hint">TONE и MUSIC OPTIMIZER недоступны в Direct и Pure Audio.</p></div>` : ""}
       ${this._error ? `<div class="error">${escapeHtml(this._error)}</div>` : ""}
-    </ha-card>`;
+    `);
 
     this.shadowRoot.querySelector("[data-power]").onclick = () => this._service("media_player",on ? "turn_off" : "turn_on",{entity_id:this._config.entity});
     this.shadowRoot.querySelector("[data-mute]").onclick = () => this._service("media_player","volume_mute",{entity_id:this._config.entity,is_volume_muted:!muted});

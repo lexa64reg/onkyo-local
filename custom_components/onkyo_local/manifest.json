@@ -1,7 +1,7 @@
 {
   "domain": "onkyo_local",
   "name": "Onkyo Local Control",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "config_flow": true,
   "documentation": "https://github.com/lexa64reg/onkyo-local",
   "issue_tracker": "https://github.com/lexa64reg/onkyo-local/issues",
