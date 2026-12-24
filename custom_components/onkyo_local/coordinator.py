@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import DOMAIN
 from .model import ReceiverState
 from .protocol import AUDIO_STATUS_COMMANDS, Session, audio_level_command
+from .processing import PROCESSING_QUERIES, processing_command
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,6 +120,8 @@ class OnkyoCoordinator(DataUpdateCoordinator[dict]):
         if kind != "message":
             return
         previous_source, previous_power = self.state.source, self.state.power
+        previous_processing_context = self.state.processing_context
+        previous_dialog = self.state.processing.values["dialog_control"]
         try:
             if not self.state.apply(value):
                 return
@@ -154,6 +157,21 @@ class OnkyoCoordinator(DataUpdateCoordinator[dict]):
                     self.session.send(command)
                 except (OSError, ValueError):
                     break
+        elif previous_power is True and self.state.power is True and previous_processing_context != self.state.processing_context:
+            self._query_processing()
+        elif (value.startswith("DLC") and self.state.power is True and previous_dialog is not None
+              and previous_dialog != self.state.processing.values["dialog_control"]):
+            self._query_processing(("LTNQSTN", "DCEQSTN"))
+
+    @callback
+    def _query_processing(self, queries=PROCESSING_QUERIES) -> None:
+        if self.session is None:
+            return
+        for query in queries:
+            try:
+                self.session.send(query)
+            except (OSError, ValueError):
+                break
 
     @callback
     def _retry(self) -> None:
@@ -188,6 +206,18 @@ class OnkyoCoordinator(DataUpdateCoordinator[dict]):
         if not float(value).is_integer() or not 0 <= value <= self.state.volume_max:
             raise ServiceValidationError("Invalid native volume level")
         await self.async_send(f"MVL{int(value):02X}")
+
+    async def async_set_processing(self, key: str, value: int | str) -> None:
+        reason = self.state.processing_reason(key, online=self.connected)
+        if reason is not None:
+            raise ServiceValidationError(reason)
+        if key != "av_sync" and value not in dict(self.state.processing.options(key)):
+            raise ServiceValidationError("Unsupported sound-processing option")
+        try:
+            command = processing_command(key, value)
+        except ValueError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+        await self.async_send(command)
 
     @callback
     def stop(self) -> None:

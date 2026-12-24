@@ -58,6 +58,11 @@ class OnkyoPlayer(OnkyoEntity, MediaPlayerEntity):
     def sound_mode_list(self) -> list[str]:
         return [name for code, name in MODE_BUTTONS.items() if code in self.coordinator.state.modes]
 
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"onkyo_processing_context": self.coordinator.state.processing_context,
+                "audio_format": self.coordinator.state.processing.audio_format or None}
+
     async def async_turn_on(self) -> None:
         await self.coordinator.async_send("PWR01")
 

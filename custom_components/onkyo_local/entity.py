@@ -36,3 +36,21 @@ class OnkyoEntity(CoordinatorEntity[OnkyoCoordinator]):
     @property
     def available(self) -> bool:
         return self.coordinator.connected and super().available
+
+
+class OnkyoProcessingEntity(OnkyoEntity):
+    """Keep processing identities and unavailable reasons visible to the card."""
+
+    def __init__(self, coordinator, key: str, name: str, processing_key: str | None = None) -> None:
+        super().__init__(coordinator, key, name)
+        self.processing_key = processing_key or key
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.state.processing_reason(self.processing_key) is None
+
+    @property
+    def capability_attributes(self) -> dict:
+        return {**super().capability_attributes,
+                "onkyo_unavailable_reason": self.coordinator.state.processing_reason(
+                    self.processing_key, online=self.coordinator.connected)}

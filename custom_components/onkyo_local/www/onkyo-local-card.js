@@ -2,6 +2,7 @@
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const usable = entity => entity && !["unknown", "unavailable"].includes(entity.state);
 const levelText = (value, unit) => `${value > 0 && unit ? "+" : ""}${value}${unit ? " " + unit : ""}`;
+const processingKeys = new Set(["accueq","equalizer","cinema_filter","late_night","av_sync","center_spread","dialog_control"]);
 
 // The generated fragment contains only this card's native HTML and SVG controls.
 function updateChildren(parent, nextParent) {
@@ -37,6 +38,8 @@ class OnkyoLocalCard extends HTMLElement {
     super();
     this.attachShadow({mode:"open"});
     this._editing = false;
+    this._editingProcessing = false;
+    this._advancedOpen = false;
     this._pending = new Map();
     this._error = "";
     this._template = document.createElement("template");
@@ -52,9 +55,10 @@ class OnkyoLocalCard extends HTMLElement {
   setConfig(config) {
     if (!config.entity?.startsWith("media_player.")) throw new Error("Укажите entity: media_player вашего Onkyo");
     this._clearPending();
-    this._editing = false;
+    this._editing = this._editingProcessing = false;
     this._config = config;
     this._scope = undefined;
+    this._processingScope = undefined;
     this._signature = null;
     this._render(true);
   }
@@ -66,7 +70,7 @@ class OnkyoLocalCard extends HTMLElement {
   }
 
   connectedCallback() { this._render(true); }
-  disconnectedCallback() { this._clearPending(); this._editing = false; }
+  disconnectedCallback() { this._clearPending(); this._editing = false; this._editingProcessing = false; }
   getCardSize() { return Math.ceil((this.offsetHeight || 500) / 50); }
   getGridOptions() { return {columns:12, rows:"auto", min_columns:6}; }
 
@@ -92,9 +96,17 @@ class OnkyoLocalCard extends HTMLElement {
       this._editing = false;
     }
     this._scope = scope;
+    const processingScope = JSON.stringify([scope, player?.attributes.onkyo_processing_context]);
+    if (this._processingScope !== undefined && processingScope !== this._processingScope) {
+      for (const [id, request] of this._pending) if (request.processing) this._removePending(id, request);
+      if (this._editingProcessing) this._editing = this._editingProcessing = false;
+    }
+    this._processingScope = processingScope;
     for (const [id, request] of this._pending) {
       const entity = this._hass.states[id];
-      if (!usable(entity) || player?.state !== "on" || Number(entity.state) === request.value) this._removePending(id, request);
+      const confirmed = typeof request.value === "number" ? Number(entity?.state) === request.value : entity?.state === request.value;
+      const reported = entity !== request.initialState || entity?.last_updated !== request.initialUpdated || entity?.state !== request.initialValue;
+      if (!usable(entity) || player?.state !== "on" || (confirmed && reported)) this._removePending(id, request);
     }
   }
 
@@ -115,13 +127,26 @@ class OnkyoLocalCard extends HTMLElement {
 
   _commitSlider(slider) {
     this._editing = false;
+    this._editingProcessing = false;
     const id = slider.dataset.number;
-    if (!slider.isConnected || !usable(this._hass.states[id]) || this._hass.states[this._config.entity]?.state !== "on") {
+    const stale = slider._gestureScope !== undefined && slider._gestureScope !== this._sliderScope(slider);
+    delete slider._gestureScope;
+    if (stale || !slider.isConnected || !usable(this._hass.states[id]) || this._hass.states[this._config.entity]?.state !== "on") {
       this._render(true);
       return;
     }
+    const request = this._startPending(id, Number(slider.value));
+    this._service("number", "set_value", {entity_id:id, value:request.value}, request);
+    this._render(true);
+  }
+
+  _sliderScope(slider) { return slider.dataset.processing === "true" ? this._processingScope : this._scope; }
+
+  _startPending(id, value) {
     this._removePending(id);
-    const request = {value:Number(slider.value), timer:null};
+    const entity = this._hass.states[id];
+    const request = {value, processing:processingKeys.has(entity?.attributes.onkyo_control),
+      initialState:entity, initialUpdated:entity?.last_updated, initialValue:entity?.state, timer:null};
     this._pending.set(id, request);
     request.timer = window.setTimeout(() => {
       if (this._pending.get(id) !== request) return;
@@ -129,10 +154,54 @@ class OnkyoLocalCard extends HTMLElement {
       this._error = "Ресивер не подтвердил значение. Показано текущее состояние.";
       this._render(true);
     }, 10000);
-    // Keep this value through service completion and unrelated/stale telemetry.
-    // Only receiver confirmation, an error, a context change or timeout clears it.
-    this._service("number", "set_value", {entity_id:id, value:request.value}, request);
+    return request;
+  }
+
+  _commitProcessingSelect(select) {
+    const id = select.dataset.processingSelect, entity = this._hass.states[id];
+    if (!select.isConnected || select.disabled || !usable(entity) || this._hass.states[this._config.entity]?.state !== "on"
+        || !entity.attributes.options?.includes(select.value)) { this._render(true); return; }
+    if (select.value === entity.state && !this._pending.has(id)) { this._render(); return; }
+    const request = this._startPending(id, select.value);
+    this._service("select", "select_option", {entity_id:id, option:request.value}, request);
     this._render(true);
+  }
+
+  _toggleProcessing(button) {
+    const id = button.dataset.processingSwitch, entity = this._hass.states[id];
+    if (button.disabled || !usable(entity) || this._hass.states[this._config.entity]?.state !== "on") return;
+    const current = this._pending.get(id)?.value ?? entity.state;
+    const request = this._startPending(id, current === "on" ? "off" : "on");
+    this._service("switch", request.value === "on" ? "turn_on" : "turn_off", {entity_id:id}, request);
+    this._render(true);
+  }
+
+  _processingHint(entity, fallback) {
+    return escapeHtml(!usable(entity) ? entity?.attributes.onkyo_unavailable_reason || "Недоступно" :
+      this._pending.has(entity.entity_id) ? "Ожидание подтверждения…" : fallback);
+  }
+
+  _processingSelect(entity, label, hint) {
+    if (!entity) return "";
+    const pending = this._pending.get(entity.entity_id), value = pending?.value ?? entity.state;
+    const enabled = usable(entity) && this._hass.states[this._config.entity]?.state === "on";
+    const options = (entity.attributes.options || []).map(option => `<option value="${escapeHtml(option)}" ${value === option ? "selected" : ""}>${escapeHtml(option)}</option>`).join("");
+    return `<div class="processing-control" aria-busy="${!!pending}"><label class="advanced-label">${escapeHtml(label)}<select data-processing-select="${escapeHtml(entity.entity_id)}" aria-label="${escapeHtml(label)}" ${enabled ? "" : "disabled"}>${usable(entity) ? "" : '<option value="">—</option>'}${options}</select></label><p class="hint">${this._processingHint(entity,hint)}</p></div>`;
+  }
+
+  _processingSwitch(entity, label, hint) {
+    if (!entity) return "";
+    const pending = this._pending.get(entity.entity_id), value = pending?.value ?? entity.state;
+    const enabled = usable(entity) && this._hass.states[this._config.entity]?.state === "on";
+    return `<div class="processing-control" aria-busy="${!!pending}"><div class="optimizer"><span class="advanced-label">${escapeHtml(label)}</span><button data-processing-switch="${escapeHtml(entity.entity_id)}" aria-label="${escapeHtml(label)}" aria-pressed="${value === "on"}" ${enabled ? "" : "disabled"}><span>${usable(entity) ? value === "on" ? "Включён" : "Выключен" : "Недоступен"}</span></button></div><p class="hint">${this._processingHint(entity,hint)}</p></div>`;
+  }
+
+  _avSync(controls) {
+    const entity = controls.av_sync;
+    if (!entity) return "";
+    const value = Number.parseFloat(entity.state), enabled = usable(entity) && Number.isFinite(value) && this._hass.states[this._config.entity]?.state === "on";
+    const step = (role, label) => `<button class="step" data-avsync="${escapeHtml(controls[role]?.entity_id || "")}" aria-label="${label === "−" ? "Уменьшить" : "Увеличить"} задержку звука" ${enabled && controls[role] && controls[role].state !== "unavailable" ? "" : "disabled"}>${label}</button>`;
+    return `<div class="processing-control"><span class="advanced-label">A/V Sync</span><div class="av-sync">${step("av_sync_down","−")}<output>${enabled ? escapeHtml(value) + " мс" : "—"}</output>${step("av_sync_up","+")}</div><p class="hint">${this._processingHint(entity,"Задержка звука")}</p></div>`;
   }
 
   _slider(entity, label, unit = "дБ", volume = false) {
@@ -148,12 +217,14 @@ class OnkyoLocalCard extends HTMLElement {
       <div class="slider-title"><span>${escapeHtml(label)}</span><output>${enabled ? escapeHtml(levelText(value,unit)) : "—"}</output></div>
       <div class="range ${volume ? "volume-range" : ""}">${volume ? buttons("volume_down") : `<span>${escapeHtml(bound(min))}</span>`}
       <input type="range" aria-label="${escapeHtml(label)}" data-number="${escapeHtml(entity.entity_id)}" data-unit="${escapeHtml(unit)}"
+      data-processing="${processingKeys.has(entity.attributes.onkyo_control)}"
       min="${min}" max="${max}" step="${step}" value="${enabled ? value : (min+max)/2}" ${disabled}>
       ${volume ? buttons("volume_up") : `<span>${escapeHtml(bound(max))}</span>`}</div></div>`;
   }
 
   _render(force = false) {
     if (!this._hass || !this._config || this._editing) return;
+    this._advancedOpen = this.shadowRoot.querySelector("details.advanced")?.open ?? this._advancedOpen;
     const player = this._hass.states[this._config.entity];
     if (!player) {
       this._signature = null;
@@ -164,7 +235,7 @@ class OnkyoLocalCard extends HTMLElement {
     for (const entity of Object.values(this._hass.states)) {
       if (receiver && entity.attributes.onkyo_receiver === receiver) controls[entity.attributes.onkyo_control] = entity;
     }
-    const signature = JSON.stringify([player, Object.values(controls), [...this._pending].map(([id,p])=>[id,p.value]), this._error]);
+    const signature = JSON.stringify([player, Object.values(controls), [...this._pending].map(([id,p])=>[id,p.value]), this._error, this._advancedOpen]);
     if (!force && signature === this._signature) return;
     this._signature = signature;
     const connected = usable(player), on = connected && player.state === "on", muted = !!player.attributes.is_volume_muted;
@@ -177,6 +248,13 @@ class OnkyoLocalCard extends HTMLElement {
     const input = controls.input, optimizer = controls.optimizer;
     const options = (input?.attributes.options || []).map(option => `<option ${input.state === option ? "selected" : ""} value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("");
     const mode = usable(controls.listening_mode) ? controls.listening_mode.state : "—";
+    const advanced = this._processingSelect(controls.accueq,"AccuEQ","Коррекция помещения")
+      + this._processingSelect(controls.equalizer,"Equalizer","Сохранённые пресеты эквалайзера")
+      + this._processingSwitch(controls.cinema_filter,"Cinema Filter","Смягчение высоких частот")
+      + this._processingSelect(controls.late_night,"Late Night","Тихое прослушивание Dolby / DTS")
+      + this._avSync(controls)
+      + this._processingSwitch(controls.center_spread,"Center Spread","Расширение фронтальной сцены")
+      + (controls.dialog_control ? `<div class="processing-control">${this._slider(controls.dialog_control,"Dialog Control")}<p class="hint">${this._processingHint(controls.dialog_control,"Усиление диалогов DTS:X")}</p></div>` : "");
     const muteIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/>${muted ? '<path d="m17 9 5 6m0-6-5 6"/>' : '<path d="M17 8c3 2 3 6 0 8m2-11c5 4 5 10 0 14"/>'}</svg>`;
     if (!this._style) {
       this._style = document.createElement("style");
@@ -193,6 +271,7 @@ class OnkyoLocalCard extends HTMLElement {
       .mode-header{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center;min-height:20px}.mode-name{font-size:13px;font-weight:400;line-height:20px;height:20px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.modes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:8px}.modes button{width:100%;height:28px;padding:0 2px;font-size:10px}
       .audio-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.audio-grid h2{margin-bottom:8px}.audio-grid .panel{margin-top:8px}.audio-grid .range{grid-template-columns:19px minmax(0,1fr) 19px;gap:3px}
       .optimizer{display:grid;grid-template-columns:minmax(0,1fr) 88px;gap:8px;align-items:center;min-height:28px}.optimizer button{width:88px;height:28px;padding:0 4px;font-size:11px}.optimizer button[aria-pressed=true]{border-color:#777;background:#454545}.hint{font-size:9px;line-height:13px;color:#929292;margin:6px 0 0}.error{font-size:11px;line-height:15px;color:#ffb4a9;margin-top:8px}
+      details.advanced{padding:0;overflow:clip}details.advanced>summary{list-style:none;padding:10px;font-size:12px;line-height:20px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px}details.advanced>summary::-webkit-details-marker{display:none}details.advanced>summary::after{content:"⌄";font-size:18px;line-height:20px;transform:rotate(0deg)}details.advanced[open]>summary::after{transform:rotate(180deg)}details.advanced>summary:focus-visible{outline:2px solid #aaa;outline-offset:-3px;border-radius:6px}.advanced-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:0 10px 10px}.processing-control{min-width:0;background:#2d2d2d;border-radius:5px;padding:8px}.advanced-label{display:block;font-size:12px;line-height:16px;min-width:0}.advanced-label select{display:block;margin-top:6px}.processing-control .hint{margin-top:4px}.av-sync{display:grid;grid-template-columns:28px minmax(0,1fr) 28px;gap:8px;align-items:center;margin-top:4px;height:28px}.av-sync output{width:auto;text-align:center}.processing-control .optimizer{gap:4px}.processing-control .optimizer .advanced-label{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}@container(min-width:420px){.advanced-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
       @container(max-width:300px){ha-card{padding:10px}h1{font-size:14px}.audio-grid{grid-template-columns:minmax(0,1fr)}.mode-header{gap:6px}.mode-name{font-size:11px}.modes button{font-size:9px}}`;
       this.shadowRoot.prepend(this._style);
     }
@@ -204,6 +283,7 @@ class OnkyoLocalCard extends HTMLElement {
       <div class="panel listening"><div class="mode-header"><h2>LISTENING MODE</h2><div class="mode-name" title="${escapeHtml(mode)}">${escapeHtml(mode)}</div></div><div class="modes">${modes}</div></div>
       <div class="audio-grid">${tone ? `<div class="panel"><h2>TONE</h2>${tone}</div>` : ""}${levels ? `<div class="panel"><h2>SPEAKER LEVEL</h2>${levels}</div>` : ""}</div>
       ${optimizer ? `<div class="panel"><div class="optimizer"><h2>MUSIC OPTIMIZER</h2><button data-optimizer="${escapeHtml(optimizer.entity_id)}" aria-pressed="${optimizer.state === "on"}" ${usable(optimizer) ? "" : "disabled"}><span>${usable(optimizer) ? (optimizer.state === "on" ? "Включён" : "Выключен") : "Недоступен"}</span></button></div><p class="hint">TONE и MUSIC OPTIMIZER недоступны в Direct и Pure Audio.</p></div>` : ""}
+      ${advanced ? `<details class="panel advanced" ${this._advancedOpen ? "open" : ""}><summary>Расширенные настройки</summary><div class="advanced-grid">${advanced}</div></details>` : ""}
       ${this._error ? `<div class="error">${escapeHtml(this._error)}</div>` : ""}
     `);
 
@@ -215,17 +295,22 @@ class OnkyoLocalCard extends HTMLElement {
     if (inputSelect) inputSelect.onchange = () => this._service("select","select_option",{entity_id:inputSelect.dataset.input,option:inputSelect.value});
     const optimizerButton = this.shadowRoot.querySelector("[data-optimizer]");
     if (optimizerButton) optimizerButton.onclick = () => this._service("switch",optimizer.state === "on" ? "turn_off" : "turn_on",{entity_id:optimizer.entity_id});
+    this.shadowRoot.querySelectorAll("[data-processing-select]").forEach(select => select.onchange = () => this._commitProcessingSelect(select));
+    this.shadowRoot.querySelectorAll("[data-processing-switch]").forEach(button => button.onclick = () => this._toggleProcessing(button));
+    this.shadowRoot.querySelectorAll("[data-avsync]").forEach(button => button.onclick = () => {if(!button.disabled) this._service("button","press",{entity_id:button.dataset.avsync});});
     this.shadowRoot.querySelectorAll("[data-number]").forEach(slider => {
       const originalValue = slider.value;
-      slider.onpointerdown = () => {this._editing = true;};
+      slider.onpointerdown = () => {this._editing = true; this._editingProcessing=slider.dataset.processing === "true"; slider._gestureScope=this._sliderScope(slider);};
       slider.oninput = () => {
         this._editing = true;
+        this._editingProcessing=slider.dataset.processing === "true";
+        if (slider._gestureScope === undefined) slider._gestureScope=this._sliderScope(slider);
         slider.closest(".slider-row").querySelector("output").textContent = levelText(Number(slider.value),slider.dataset.unit);
       };
       slider.onchange = () => this._commitSlider(slider);
-      slider.onpointerup = () => {if(this._editing && slider.value === originalValue) {this._editing=false; this._render(true);}};
-      slider.onpointercancel = () => {this._editing=false; this._render(true);};
-      slider.onblur = () => {if(this._editing) {this._editing=false; this._render(true);}};
+      slider.onpointerup = () => {if(this._editing && slider.value === originalValue) {this._editing=this._editingProcessing=false; delete slider._gestureScope; this._render(true);}};
+      slider.onpointercancel = () => {this._editing=this._editingProcessing=false; delete slider._gestureScope; this._render(true);};
+      slider.onblur = () => {if(this._editing) {this._editing=this._editingProcessing=false; delete slider._gestureScope; this._render(true);}};
     });
   }
 }

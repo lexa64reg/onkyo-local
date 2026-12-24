@@ -4,13 +4,26 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.exceptions import ServiceValidationError
 
 from .const import MODE_BUTTONS
-from .entity import OnkyoEntity
+from .entity import OnkyoEntity, OnkyoProcessingEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     coordinator = entry.runtime_data
-    async_add_entities(OnkyoMode(coordinator, code, name) for code, name in MODE_BUTTONS.items()
-                       if code in coordinator.state.modes)
+    entities = [OnkyoMode(coordinator, code, name) for code, name in MODE_BUTTONS.items()
+                if code in coordinator.state.modes]
+    entities.extend(OnkyoAVSyncStep(coordinator, direction) for direction in ("DOWN", "UP"))
+    async_add_entities(entities)
+
+
+class OnkyoAVSyncStep(OnkyoProcessingEntity, ButtonEntity):
+    def __init__(self, coordinator, direction: str) -> None:
+        super().__init__(coordinator, "av_sync_" + direction.lower(),
+                         "A/V Sync " + ("−" if direction == "DOWN" else "+"), "av_sync")
+        self.direction = direction
+        self._attr_icon = "mdi:minus" if direction == "DOWN" else "mdi:plus"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_set_processing("av_sync", self.direction)
 
 
 class OnkyoMode(OnkyoEntity, ButtonEntity):

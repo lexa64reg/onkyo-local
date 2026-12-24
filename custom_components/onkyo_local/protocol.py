@@ -13,11 +13,13 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Callable
 
+from .processing import PROCESSING_QUERIES
+
 PORT = 60128
 HEADER = struct.Struct(">4sIIB3x")
 MAX_PAYLOAD = 1_048_576
 STATUS_COMMANDS = ("PWRQSTN", "MVLQSTN", "AMTQSTN", "SLIQSTN")
-AUDIO_STATUS_COMMANDS = ("TFRQSTN", "CTLQSTN", "SWLQSTN", "MOTQSTN", "LMDQSTN", "IFAQSTN")
+AUDIO_STATUS_COMMANDS = ("TFRQSTN", "CTLQSTN", "SWLQSTN", "MOTQSTN", "LMDQSTN", "IFAQSTN", *PROCESSING_QUERIES)
 
 
 def packet(command: str, *, discovery: bool = False) -> bytes:
@@ -183,6 +185,8 @@ class Session:
         self.ready = threading.Event()
         self.stopped = threading.Event()
         self.commands: queue.Queue[str] = queue.Queue(maxsize=24)
+        self._query_lock = threading.Lock()
+        self._queued_queries: set[str] = set()
         self.sock: socket.socket | None = None
 
     def start(self) -> None:
@@ -192,10 +196,15 @@ class Session:
         packet(command)  # Reject invalid input on the caller's thread.
         if not self.ready.is_set() or self.stopped.is_set():
             raise ConnectionError("Ресивер не подключён")
-        try:
-            self.commands.put_nowait(command)
-        except queue.Full as exc:
-            raise ConnectionError("Подождите завершения предыдущих команд") from exc
+        with self._query_lock:
+            if command.endswith("QSTN") and command in self._queued_queries:
+                return
+            try:
+                self.commands.put_nowait(command)
+            except queue.Full as exc:
+                raise ConnectionError("Подождите завершения предыдущих команд") from exc
+            if command.endswith("QSTN"):
+                self._queued_queries.add(command)
 
     def stop(self) -> None:
         self.stopped.set()
@@ -234,6 +243,8 @@ class Session:
                         except queue.Empty:
                             command = None
                         if command:
+                            with self._query_lock:
+                                self._queued_queries.discard(command)
                             sock.sendall(packet(command))
                             next_send = now + 0.10
                             self.emit("sent", command)
